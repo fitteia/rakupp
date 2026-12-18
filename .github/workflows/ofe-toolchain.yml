@@ -25,7 +25,7 @@ jobs:
           - { target: windows-msvc-arm64, runner: windows-11-arm, msvc: arm64 }
           - { target: windows-msvc-amd64, runner: windows-2025-vs2026, msvc: x64 }
     env:
-      PLATFORM: ${{ matrix.target }}
+      OFE_TOOLCHAIN_TARGET: ${{ matrix.target }}
     defaults:
       run:
         shell: bash
@@ -92,7 +92,7 @@ jobs:
           mkdir -p work/rakupp/share/doc/rakupp artifact
           cp LICENSE work/rakupp/share/doc/rakupp/
           printf 'Rakupp source: https://github.com/fitteia/rakupp.git\nRakupp revision: %s\n' "$RAKUPP_REVISION" > work/rakupp/share/doc/rakupp/source.txt
-          archive="rakupp-${RAKUPP_REVISION:0:7}-$PLATFORM.tar.gz"
+          archive="rakupp-${RAKUPP_REVISION:0:7}-$OFE_TOOLCHAIN_TARGET.tar.gz"
           COPYFILE_DISABLE=1 tar -czf "artifact/$archive" -C work rakupp
           cd artifact
           if [[ $RUNNER_OS == macOS ]]; then
