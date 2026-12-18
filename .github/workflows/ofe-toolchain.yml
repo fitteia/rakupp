@@ -1,0 +1,107 @@
+name: Build Rakupp toolchains for OFEpp
+
+on:
+  push:
+    branches: ['ofe-toolchain/**']
+
+permissions:
+  contents: read
+
+env:
+  RAKUPP_REVISION: 60fe31b7e904a27397879da781527033e890f098
+
+jobs:
+  toolchain:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: debian13-arm64, runner: ubuntu-24.04-arm }
+          - { target: debian13-amd64, runner: ubuntu-24.04 }
+          - { target: macos15-arm64, runner: macos-15 }
+          - { target: windows-msvc-arm64, runner: windows-11-arm, msvc: arm64 }
+          - { target: windows-msvc-amd64, runner: windows-2022, msvc: x64 }
+    env:
+      PLATFORM: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ env.RAKUPP_REVISION }}
+          persist-credentials: false
+      - name: Verify the compiler revision
+        run: test "$(git rev-parse HEAD)" = "$RAKUPP_REVISION"
+      - name: Build and verify on Debian 13
+        if: runner.os == 'Linux'
+        run: |
+          mkdir work
+          docker run --rm --volume "$PWD:/src:ro" --volume "$PWD/work:/work" debian:trixie bash -euc '
+            apt-get update -qq
+            apt-get install -y --no-install-recommends build-essential ca-certificates cmake git
+            git config --global --add safe.directory /src
+            cmake -S /src -B /work/build -DCMAKE_BUILD_TYPE=Release
+            cmake --build /work/build --parallel 4
+            cmake --install /work/build --prefix /work/rakupp
+            export RAKUPP_HOME=/work/rakupp
+            cli=$RAKUPP_HOME/bin/rakupp
+            "$cli" --version
+            "$cli" --exe --standalone /src/t/regression/exe-named-slurpy-native.raku -o /work/probe
+            "$cli" --exe-info /work/probe | grep -F '\''"mode":"native"'\''
+            /work/probe fit --fit-methods=min --workers=1 --no-parallel --extra > /work/actual
+            printf "PASS\nmin/1/False\nextra\n" > /work/expected
+            diff -u /work/expected /work/actual
+          '
+          sudo chown -R "$(id -u):$(id -g)" work/rakupp
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        if: runner.os == 'Windows'
+        with:
+          arch: ${{ matrix.msvc }}
+      - name: Build and verify on macOS and Windows
+        if: runner.os != 'Linux'
+        env:
+          VS_ARCH: ${{ matrix.msvc }}
+        run: |
+          flags=()
+          suffix=
+          if [[ $RUNNER_OS == Windows ]]; then
+            flags=(-A "$VS_ARCH" -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded)
+            suffix=.exe
+          else
+            export MACOSX_DEPLOYMENT_TARGET=15.0
+            flags=(-DCMAKE_OSX_ARCHITECTURES=arm64)
+          fi
+          cmake -S . -B work/build -DCMAKE_BUILD_TYPE=Release "${flags[@]}"
+          cmake --build work/build --config Release --parallel 4
+          cmake --install work/build --config Release --prefix "$PWD/work/rakupp"
+          export RAKUPP_HOME="$PWD/work/rakupp"
+          cli="$RAKUPP_HOME/bin/rakupp$suffix"
+          probe="work/probe$suffix"
+          "$cli" --version
+          "$cli" --exe --standalone t/regression/exe-named-slurpy-native.raku -o "$probe"
+          "$cli" --exe-info "$probe" | grep -F '"mode":"native"'
+          "$probe" fit --fit-methods=min --workers=1 --no-parallel --extra | tr -d '\r' > work/actual
+          printf 'PASS\nmin/1/False\nextra\n' > work/expected
+          diff -u work/expected work/actual
+      - name: Archive the tested compiler, runtime and headers
+        run: |
+          mkdir -p work/rakupp/share/doc/rakupp artifact
+          cp LICENSE work/rakupp/share/doc/rakupp/
+          printf 'Rakupp source: https://github.com/fitteia/rakupp.git\nRakupp revision: %s\n' "$RAKUPP_REVISION" > work/rakupp/share/doc/rakupp/source.txt
+          archive="rakupp-${RAKUPP_REVISION:0:7}-$PLATFORM.tar.gz"
+          COPYFILE_DISABLE=1 tar -czf "artifact/$archive" -C work rakupp
+          cd artifact
+          if [[ $RUNNER_OS == macOS ]]; then
+            shasum -a 256 "$archive" > "$archive.sha256"
+          else
+            sha256sum "$archive" > "$archive.sha256"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rakupp-60fe31b-${{ matrix.target }}
+          path: artifact/
+          if-no-files-found: error
